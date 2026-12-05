@@ -5,7 +5,9 @@
 
 local SHEET_OPTIONS = { "frame", "layer", "frame & layer" }
 local HORIZONTAL_OPTIONS = { "Layers", "Frames" }
-local DEFAULTS = { sheet = "frame & layer", horizontal = "Layers" }
+-- 非表示レイヤーの扱い。Skip: 飛ばす / Blank: 透明なコマにする / Show: 表示して書き出す
+local HIDDEN_OPTIONS = { "Skip", "Blank", "Show" }
+local DEFAULTS = { sheet = "frame & layer", horizontal = "Layers", hidden = "Skip" }
 local CONFIG_NAME = "select-to-sheet.ini"
 
 -- ----------------------------------------
@@ -26,7 +28,7 @@ end
 
 -- 前回の値を読む。読めないときや値がおかしいときは初期値を使う
 local function loadConfig()
-  local config = { sheet = DEFAULTS.sheet, horizontal = DEFAULTS.horizontal }
+  local config = { sheet = DEFAULTS.sheet, horizontal = DEFAULTS.horizontal, hidden = DEFAULTS.hidden }
   local f = io.open(configPath(), "r")
   if not f then return config end
   for line in f:lines() do
@@ -35,6 +37,8 @@ local function loadConfig()
       config.sheet = value
     elseif key == "horizontal" and contains(HORIZONTAL_OPTIONS, value) then
       config.horizontal = value
+    elseif key == "hidden" and contains(HIDDEN_OPTIONS, value) then
+      config.hidden = value
     end
   end
   f:close()
@@ -47,6 +51,7 @@ local function saveConfig(config)
   if not f then return end
   f:write("sheet=" .. config.sheet .. "\n")
   f:write("horizontal=" .. config.horizontal .. "\n")
+  f:write("hidden=" .. config.hidden .. "\n")
   f:close()
 end
 
@@ -65,10 +70,8 @@ local function containsLayer(list, layer)
   return false
 end
 
--- 対象のレイヤーを、下のレイヤーから順に返す
--- ・非表示のレイヤーは飛ばす（親のグループが非表示のものも含む）
--- ・親のグループも選ばれているレイヤーは飛ばす（二重に描かないため）
-local function getTargetLayers(sprite)
+-- タイムラインで選ばれているレイヤーを返す（範囲選択がなければ今のレイヤー）
+local function getSelectedLayers()
   local selected = {}
   for _, layer in ipairs(app.range.layers) do
     table.insert(selected, layer)
@@ -76,23 +79,44 @@ local function getTargetLayers(sprite)
   if #selected == 0 and app.layer then
     table.insert(selected, app.layer)
   end
+  return selected
+end
 
+-- 対象のレイヤーを、下のレイヤーから順に返す
+-- 戻り値の各要素は { layer = レイヤー, blank = 透明なコマにするか, force = 非表示でも描くか }
+-- hidden（非表示レイヤーの扱い）ごとの動き:
+--   Skip : 非表示のレイヤーと、親のグループが非表示のレイヤーは飛ばす
+--   Blank: どちらも透明なコマにする
+--   Show : レイヤー自身が非表示なら、表示して書き出す
+--          親のグループが非表示なら透明なコマにする（コマ数を選んだ数とそろえるため）
+-- 親のグループも選ばれているレイヤーは飛ばす（二重に描かないため）
+local function getTargetLayers(sprite, selected, hidden)
   local result = {}
   -- スプライトのレイヤーを下から順にたどる（sprite.layers は下から並んでいる）
-  local function walk(layers)
+  local function walk(layers, parentHidden)
     for _, layer in ipairs(layers) do
-      -- 非表示ならその中身ごと飛ばす
-      if layer.isVisible then
-        if containsLayer(selected, layer) then
-          -- 選ばれたレイヤー（グループならその中身はたどらない）
-          table.insert(result, layer)
-        elseif layer.isGroup then
-          walk(layer.layers)
+      if containsLayer(selected, layer) then
+        -- 選ばれたレイヤー（グループならその中身はたどらない）
+        local selfHidden = not layer.isVisible
+        if parentHidden then
+          if hidden ~= "Skip" then
+            table.insert(result, { layer = layer, blank = true })
+          end
+        elseif selfHidden then
+          if hidden == "Blank" then
+            table.insert(result, { layer = layer, blank = true })
+          elseif hidden == "Show" then
+            table.insert(result, { layer = layer, force = true })
+          end
+        else
+          table.insert(result, { layer = layer })
         end
+      elseif layer.isGroup then
+        walk(layer.layers, parentHidden or not layer.isVisible)
       end
     end
   end
-  walk(sprite.layers)
+  walk(sprite.layers, false)
   return result
 end
 
@@ -146,14 +170,15 @@ local function renderTilemap(cel, layer, sprite)
 end
 
 -- 1つのレイヤーを target に描く。rect はスプライト上の切り出し範囲
-local function renderLayer(layer, frame, target, rect, sprite)
-  if not layer.isVisible then return end
+-- force が true なら、レイヤー自身が非表示でも描く（グループの中の非表示レイヤーは描かない）
+local function renderLayer(layer, frame, target, rect, sprite, force)
+  if not layer.isVisible and not force then return end
 
   if layer.isGroup then
     -- グループは中身を合成してから、グループの不透明度とブレンドモードで重ねる
     local buffer = Image(rect.width, rect.height, ColorMode.RGB)
     for _, child in ipairs(layer.layers) do
-      renderLayer(child, frame, buffer, rect, sprite)
+      renderLayer(child, frame, buffer, rect, sprite, false)
     end
     target:drawImage(buffer, Point(0, 0), layer.opacity, layer.blendMode)
     return
@@ -192,11 +217,14 @@ local function buildOutsideList(selection, rect)
   return outside
 end
 
--- 1コマを作る。layers を下から順に重ね、選択範囲の外を透明にする
-local function renderCell(layers, frame, rect, sprite, outside)
+-- 1コマを作る。targets（getTargetLayers の要素）を下から順に重ね、選択範囲の外を透明にする
+-- blank の要素は描かない（透明なまま）
+local function renderCell(targets, frame, rect, sprite, outside)
   local cell = Image(rect.width, rect.height, ColorMode.RGB)
-  for _, layer in ipairs(layers) do
-    renderLayer(layer, frame, cell, rect, sprite)
+  for _, t in ipairs(targets) do
+    if not t.blank then
+      renderLayer(t.layer, frame, cell, rect, sprite, t.force)
+    end
   end
   for _, p in ipairs(outside) do
     cell:drawPixel(p[1], p[2], 0)
@@ -224,9 +252,9 @@ local function main()
     return
   end
 
-  local layers = getTargetLayers(sprite)
-  if #layers == 0 then
-    app.alert("表示されているレイヤーが選ばれていません")
+  local selected = getSelectedLayers()
+  if #selected == 0 then
+    app.alert("レイヤーが選ばれていません")
     return
   end
 
@@ -262,6 +290,12 @@ local function main()
     options = HORIZONTAL_OPTIONS,
     enabled = (config.sheet == "frame & layer"),
   }
+  dlg:combobox {
+    id = "hidden",
+    label = "Hidden",
+    option = config.hidden,
+    options = HIDDEN_OPTIONS,
+  }
   dlg:file {
     id = "output",
     label = "Output",
@@ -276,7 +310,13 @@ local function main()
   local data = dlg.data
   if not data.ok then return end
 
-  saveConfig({ sheet = data.sheet, horizontal = data.horizontal })
+  saveConfig({ sheet = data.sheet, horizontal = data.horizontal, hidden = data.hidden })
+
+  local targets = getTargetLayers(sprite, selected, data.hidden)
+  if #targets == 0 then
+    app.alert("表示されているレイヤーが選ばれていません")
+    return
+  end
 
   local output = data.output
   if output == nil or output == "" then
@@ -295,35 +335,35 @@ local function main()
     if answer ~= 1 then return end
   end
 
-  -- コマの並びを決める。cells[i] = { col, row, layers, frame }
+  -- コマの並びを決める。cells[i] = { col, row, targets, frame }
   local cells = {}
   local cols, rows
   local frameCount = #sprite.frames
 
   if data.sheet == "frame & layer" then
     for fi = 1, frameCount do
-      for li, layer in ipairs(layers) do
+      for li, t in ipairs(targets) do
         if data.horizontal == "Layers" then
-          table.insert(cells, { li - 1, fi - 1, { layer }, fi })
+          table.insert(cells, { li - 1, fi - 1, { t }, fi })
         else
-          table.insert(cells, { fi - 1, li - 1, { layer }, fi })
+          table.insert(cells, { fi - 1, li - 1, { t }, fi })
         end
       end
     end
     if data.horizontal == "Layers" then
-      cols, rows = #layers, frameCount
+      cols, rows = #targets, frameCount
     else
-      cols, rows = frameCount, #layers
+      cols, rows = frameCount, #targets
     end
   elseif data.sheet == "layer" then
     local fi = app.frame and app.frame.frameNumber or 1
-    for li, layer in ipairs(layers) do
-      table.insert(cells, { li - 1, 0, { layer }, fi })
+    for li, t in ipairs(targets) do
+      table.insert(cells, { li - 1, 0, { t }, fi })
     end
-    cols, rows = #layers, 1
+    cols, rows = #targets, 1
   else -- frame
     for fi = 1, frameCount do
-      table.insert(cells, { fi - 1, 0, layers, fi })
+      table.insert(cells, { fi - 1, 0, targets, fi })
     end
     cols, rows = frameCount, 1
   end

@@ -46,9 +46,10 @@ If you use it often, assign a shortcut key in `Edit > Keyboard Shortcuts`.
 |---|---|
 | `Sheet` | How to build the sheet: `frame`, `layer`, or `frame & layer` |
 | `Horizontal` | What to lay out horizontally: `Layers` or `Frames`. Available only when `Sheet` is `frame & layer` |
+| `Hidden` | How to handle hidden layers: `Skip`, `Blank`, or `Show` (see [Hidden layers](#hidden-layers)) |
 | `Output` | The file to save to. Defaults to `<sprite name>_sheet.png` in the same folder as the sprite |
 
-`Sheet` and `Horizontal` remember the values you chose last time (`frame & layer` and `Layers` the first time).
+`Sheet`, `Horizontal`, and `Hidden` remember the values you chose last time (`frame & layer`, `Layers`, and `Skip` the first time).
 
 ### Layout by `Sheet`
 
@@ -67,13 +68,27 @@ With `frame & layer`, the layout depends on `Horizontal`.
 
 With `layer` and `frame`, the cells start from the bottom layer or frame 1 on the left.
 
+### Hidden layers
+
+`Hidden` controls what happens when a selected layer is hidden.
+
+| `Hidden` | Selected layer is hidden | Parent group of the selected layer is hidden |
+|---|---|---|
+| `Skip` | Skipped | Skipped |
+| `Blank` | Exported as a transparent cell | Exported as a transparent cell |
+| `Show` | Shown and exported | Exported as a transparent cell |
+
+- With `Blank` and `Show`, the number of cells always matches the number of selected layers
+- With `Show`, a selected hidden group is shown and merged. Hidden layers inside the group are not merged
+- When `Sheet` is `frame`, the selected layers are merged into one image, so `Skip` and `Blank` give the same result
+
 ## Details
 
 - Each cell is the size of the rectangle that encloses the selection
 - If the selection is not a rectangle (for example, made with the lasso), pixels outside the selection become transparent
 - **When you select a group, its contents are merged into a single cell**
 - **When you select both a group and a layer inside it, only the group is used**
-- **Hidden layers are skipped (including layers inside a hidden group)**
+- **`Hidden` controls how hidden layers are handled. Hidden layers inside a group are never merged, whatever the setting**
 - If the output file already exists, the script asks before overwriting it
 - The output is always an RGBA PNG. Indexed sprites are converted using the colors of the first palette
 
