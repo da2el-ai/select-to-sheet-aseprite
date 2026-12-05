@@ -1,0 +1,88 @@
+# Select to Sheet for Aseprite
+
+English | [日本語](README_ja.md)
+
+An Aseprite script that crops the canvas selection and saves it as a sprite sheet PNG.
+
+It can split the sheet by layer, by frame, or both.
+
+<table><tr>
+    <td><img src="./img/screenshot.png" alt=""></td>
+    <td><img src="./img/sheet.png" alt=""></td>
+</tr></table>
+
+
+## Features
+
+- Arranges the selected layers by frame, by layer, or in a grid of both, and saves them as a single PNG
+- Crops only the area selected on the canvas (the whole canvas if nothing is selected)
+- Applies layer and cel opacity and blend modes, so the result looks the same as in Aseprite
+- Never modifies the original sprite, and does not use the clipboard
+
+## Requirements
+
+- Tested with Aseprite v1.3.18.6
+
+## Installation
+
+1. Download `select-to-sheet.lua` from this repository
+2. In Aseprite, choose `File > Scripts > Open Scripts Folder` to open the scripts folder
+3. Put `select-to-sheet.lua` in that folder
+4. In Aseprite, choose `File > Scripts > Rescan Scripts Folder`
+5. You're done when `select-to-sheet` appears under `File > Scripts`
+
+If you use it often, assign a shortcut key in `Edit > Keyboard Shortcuts`.
+
+## Usage
+
+1. Select an area on the canvas. To use the whole canvas, you don't need a selection.
+2. In the timeline, select the layers you want in the sheet (to select more than one, hold Shift and click each one)
+3. Choose `File > Scripts > select-to-sheet`
+4. Set the options in the dialog and click OK
+
+### Dialog
+
+| Option | Description |
+|---|---|
+| `Sheet` | How to build the sheet: `frame`, `layer`, or `frame & layer` |
+| `Horizontal` | What to lay out horizontally: `Layers` or `Frames`. Available only when `Sheet` is `frame & layer` |
+| `Output` | The file to save to. Defaults to `<sprite name>_sheet.png` in the same folder as the sprite |
+
+`Sheet` and `Horizontal` remember the values you chose last time (`frame & layer` and `Layers` the first time).
+
+### Layout by `Sheet`
+
+| `Sheet` | Layout |
+|---|---|
+| `frame & layer` | A grid of all frames × the selected layers |
+| `layer` | Uses only the current frame and places the selected layers in a single row |
+| `frame` | Merges the selected layers into one image and places all frames in a single row |
+
+With `frame & layer`, the layout depends on `Horizontal`.
+
+| `Horizontal` | Columns (horizontal) | Rows (vertical) |
+|---|---|---|
+| `Layers` | Layers (bottom layer on the left) | Frames (frame 1 at the top) |
+| `Frames` | Frames (frame 1 on the left) | Layers (bottom layer at the top) |
+
+With `layer` and `frame`, the cells start from the bottom layer or frame 1 on the left.
+
+## Details
+
+- Each cell is the size of the rectangle that encloses the selection
+- If the selection is not a rectangle (for example, made with the lasso), pixels outside the selection become transparent
+- **When you select a group, its contents are merged into a single cell**
+- **When you select both a group and a layer inside it, only the group is used**
+- **Hidden layers are skipped (including layers inside a hidden group)**
+- If the output file already exists, the script asks before overwriting it
+- The output is always an RGBA PNG. Indexed sprites are converted using the colors of the first palette
+
+## Notes
+
+- The first time you run the script, Aseprite may ask whether to allow file access. This is for the settings file that stores your last choices (`select-to-sheet.ini` in Aseprite's user configuration folder) and for writing the PNG. Choose "Give full trust to this script" to stop being asked
+- Flipped tiles in tilemap layers are not supported
+- Cel z-index is ignored; cels are drawn in layer order
+
+## License
+
+[MIT License](LICENSE)

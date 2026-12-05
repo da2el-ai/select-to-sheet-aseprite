@@ -1,0 +1,346 @@
+-- select-to-sheet.lua
+-- 選んだレイヤー（タイムラインの範囲選択）の、キャンバスの選択範囲の部分を切り出し、
+-- スプライトシートとして PNG で保存する
+-- 対象: Aseprite v1.3.18.6
+
+local SHEET_OPTIONS = { "frame", "layer", "frame & layer" }
+local HORIZONTAL_OPTIONS = { "Layers", "Frames" }
+local DEFAULTS = { sheet = "frame & layer", horizontal = "Layers" }
+local CONFIG_NAME = "select-to-sheet.ini"
+
+-- ----------------------------------------
+-- 設定ファイル（前回の値）
+-- ----------------------------------------
+
+local function configPath()
+  return app.fs.joinPath(app.fs.userConfigPath, CONFIG_NAME)
+end
+
+-- 値が選択肢に含まれているか
+local function contains(list, value)
+  for _, v in ipairs(list) do
+    if v == value then return true end
+  end
+  return false
+end
+
+-- 前回の値を読む。読めないときや値がおかしいときは初期値を使う
+local function loadConfig()
+  local config = { sheet = DEFAULTS.sheet, horizontal = DEFAULTS.horizontal }
+  local f = io.open(configPath(), "r")
+  if not f then return config end
+  for line in f:lines() do
+    local key, value = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+    if key == "sheet" and contains(SHEET_OPTIONS, value) then
+      config.sheet = value
+    elseif key == "horizontal" and contains(HORIZONTAL_OPTIONS, value) then
+      config.horizontal = value
+    end
+  end
+  f:close()
+  return config
+end
+
+-- 今回の値を保存する。失敗してもシートの保存には影響させない
+local function saveConfig(config)
+  local f = io.open(configPath(), "w")
+  if not f then return end
+  f:write("sheet=" .. config.sheet .. "\n")
+  f:write("horizontal=" .. config.horizontal .. "\n")
+  f:close()
+end
+
+-- ----------------------------------------
+-- レイヤーの扱い
+-- ----------------------------------------
+
+-- 注意: Aseprite の Layer は取り出すたびに別の Lua オブジェクトになるので、
+-- 表のキーには使えない。同じレイヤーかどうかは == で比べる
+
+-- layer が list に含まれているか
+local function containsLayer(list, layer)
+  for _, l in ipairs(list) do
+    if l == layer then return true end
+  end
+  return false
+end
+
+-- 対象のレイヤーを、下のレイヤーから順に返す
+-- ・非表示のレイヤーは飛ばす（親のグループが非表示のものも含む）
+-- ・親のグループも選ばれているレイヤーは飛ばす（二重に描かないため）
+local function getTargetLayers(sprite)
+  local selected = {}
+  for _, layer in ipairs(app.range.layers) do
+    table.insert(selected, layer)
+  end
+  if #selected == 0 and app.layer then
+    table.insert(selected, app.layer)
+  end
+
+  local result = {}
+  -- スプライトのレイヤーを下から順にたどる（sprite.layers は下から並んでいる）
+  local function walk(layers)
+    for _, layer in ipairs(layers) do
+      -- 非表示ならその中身ごと飛ばす
+      if layer.isVisible then
+        if containsLayer(selected, layer) then
+          -- 選ばれたレイヤー（グループならその中身はたどらない）
+          table.insert(result, layer)
+        elseif layer.isGroup then
+          walk(layer.layers)
+        end
+      end
+    end
+  end
+  walk(sprite.layers)
+  return result
+end
+
+-- ----------------------------------------
+-- 描画
+-- ----------------------------------------
+
+-- セルの画像を RGB に変換する（RGB のときはそのまま返す）
+local function toRgb(image, sprite, layer)
+  if image.colorMode == ColorMode.RGB then return image end
+
+  local pc = app.pixelColor
+  local result = Image(image.width, image.height, ColorMode.RGB)
+  if image.colorMode == ColorMode.GRAY then
+    for it in image:pixels() do
+      local v = it()
+      local g = pc.grayaV(v)
+      result:drawPixel(it.x, it.y, pc.rgba(g, g, g, pc.grayaA(v)))
+    end
+  elseif image.colorMode == ColorMode.INDEXED then
+    local palette = sprite.palettes[1]
+    local transparent = sprite.transparentColor
+    for it in image:pixels() do
+      local index = it()
+      -- 背景レイヤー以外では、透明色のインデックスは透明にする
+      if (index ~= transparent or layer.isBackground) and index < #palette then
+        local c = palette:getColor(index)
+        result:drawPixel(it.x, it.y, pc.rgba(c.red, c.green, c.blue, c.alpha))
+      end
+    end
+  end
+  return result
+end
+
+-- タイルマップのセルを、タイルを並べた画像にする（タイルの反転フラグは扱わない）
+local function renderTilemap(cel, layer, sprite)
+  local tileset = layer.tileset
+  local tileSize = tileset.grid.tileSize
+  local map = cel.image
+  local result = Image(map.width * tileSize.width, map.height * tileSize.height, sprite.colorMode)
+  for it in map:pixels() do
+    local index = app.pixelColor.tileI(it())
+    if index > 0 then
+      local tile = tileset:getTile(index)
+      if tile then
+        result:drawImage(tile, Point(it.x * tileSize.width, it.y * tileSize.height))
+      end
+    end
+  end
+  return result
+end
+
+-- 1つのレイヤーを target に描く。rect はスプライト上の切り出し範囲
+local function renderLayer(layer, frame, target, rect, sprite)
+  if not layer.isVisible then return end
+
+  if layer.isGroup then
+    -- グループは中身を合成してから、グループの不透明度とブレンドモードで重ねる
+    local buffer = Image(rect.width, rect.height, ColorMode.RGB)
+    for _, child in ipairs(layer.layers) do
+      renderLayer(child, frame, buffer, rect, sprite)
+    end
+    target:drawImage(buffer, Point(0, 0), layer.opacity, layer.blendMode)
+    return
+  end
+
+  if not layer.isImage then return end
+  local cel = layer:cel(frame)
+  if not cel then return end
+
+  local image
+  if layer.isTilemap then
+    image = renderTilemap(cel, layer, sprite)
+  else
+    image = cel.image
+  end
+  image = toRgb(image, sprite, layer)
+
+  -- 背景レイヤーは不透明度を持たないので、常に 255 として扱う
+  local layerOpacity = layer.isBackground and 255 or layer.opacity
+  local opacity = math.floor(cel.opacity * layerOpacity / 255 + 0.5)
+  local pos = Point(cel.position.x - rect.x, cel.position.y - rect.y)
+  target:drawImage(image, pos, opacity, layer.blendMode)
+end
+
+-- 選択範囲の外にあるピクセルの位置を集める（矩形の選択範囲なら空になる）
+local function buildOutsideList(selection, rect)
+  local outside = {}
+  if selection.isEmpty then return outside end
+  for y = 0, rect.height - 1 do
+    for x = 0, rect.width - 1 do
+      if not selection:contains(rect.x + x, rect.y + y) then
+        table.insert(outside, { x, y })
+      end
+    end
+  end
+  return outside
+end
+
+-- 1コマを作る。layers を下から順に重ね、選択範囲の外を透明にする
+local function renderCell(layers, frame, rect, sprite, outside)
+  local cell = Image(rect.width, rect.height, ColorMode.RGB)
+  for _, layer in ipairs(layers) do
+    renderLayer(layer, frame, cell, rect, sprite)
+  end
+  for _, p in ipairs(outside) do
+    cell:drawPixel(p[1], p[2], 0)
+  end
+  return cell
+end
+
+-- ----------------------------------------
+-- メイン
+-- ----------------------------------------
+
+local function defaultOutput(sprite)
+  local dir = app.fs.filePath(sprite.filename)
+  local title = app.fs.fileTitle(sprite.filename)
+  if title == "" then title = "sprite" end
+  local name = title .. "_sheet.png"
+  if dir == "" then return name end
+  return app.fs.joinPath(dir, name)
+end
+
+local function main()
+  local sprite = app.sprite
+  if not sprite then
+    app.alert("スプライトを開いてください")
+    return
+  end
+
+  local layers = getTargetLayers(sprite)
+  if #layers == 0 then
+    app.alert("表示されているレイヤーが選ばれていません")
+    return
+  end
+
+  -- 1コマの範囲（選択範囲の外接矩形。なければキャンバス全体）
+  local selection = sprite.selection
+  local rect
+  if selection.isEmpty then
+    rect = Rectangle(sprite.bounds)
+  else
+    rect = selection.bounds:intersect(sprite.bounds)
+  end
+  if rect.isEmpty then
+    app.alert("選択範囲がキャンバスの外にあります")
+    return
+  end
+
+  -- ダイアログ
+  local config = loadConfig()
+  local dlg = Dialog { title = "Select to Sheet" }
+  dlg:combobox {
+    id = "sheet",
+    label = "Sheet",
+    option = config.sheet,
+    options = SHEET_OPTIONS,
+    onchange = function()
+      dlg:modify { id = "horizontal", enabled = (dlg.data.sheet == "frame & layer") }
+    end,
+  }
+  dlg:combobox {
+    id = "horizontal",
+    label = "Horizontal",
+    option = config.horizontal,
+    options = HORIZONTAL_OPTIONS,
+    enabled = (config.sheet == "frame & layer"),
+  }
+  dlg:file {
+    id = "output",
+    label = "Output",
+    save = true,
+    filename = defaultOutput(sprite),
+    filetypes = { "png" },
+  }
+  dlg:button { id = "ok", text = "OK", focus = true }
+  dlg:button { id = "cancel", text = "Cancel" }
+  dlg:show()
+
+  local data = dlg.data
+  if not data.ok then return end
+
+  saveConfig({ sheet = data.sheet, horizontal = data.horizontal })
+
+  local output = data.output
+  if output == nil or output == "" then
+    app.alert("Output を指定してください")
+    return
+  end
+  if app.fs.fileExtension(output):lower() ~= "png" then
+    output = output .. ".png"
+  end
+  if app.fs.isFile(output) then
+    local answer = app.alert {
+      title = "Select to Sheet",
+      text = { "ファイルがすでにあります。上書きしますか？", output },
+      buttons = { "上書き", "キャンセル" },
+    }
+    if answer ~= 1 then return end
+  end
+
+  -- コマの並びを決める。cells[i] = { col, row, layers, frame }
+  local cells = {}
+  local cols, rows
+  local frameCount = #sprite.frames
+
+  if data.sheet == "frame & layer" then
+    for fi = 1, frameCount do
+      for li, layer in ipairs(layers) do
+        if data.horizontal == "Layers" then
+          table.insert(cells, { li - 1, fi - 1, { layer }, fi })
+        else
+          table.insert(cells, { fi - 1, li - 1, { layer }, fi })
+        end
+      end
+    end
+    if data.horizontal == "Layers" then
+      cols, rows = #layers, frameCount
+    else
+      cols, rows = frameCount, #layers
+    end
+  elseif data.sheet == "layer" then
+    local fi = app.frame and app.frame.frameNumber or 1
+    for li, layer in ipairs(layers) do
+      table.insert(cells, { li - 1, 0, { layer }, fi })
+    end
+    cols, rows = #layers, 1
+  else -- frame
+    for fi = 1, frameCount do
+      table.insert(cells, { fi - 1, 0, layers, fi })
+    end
+    cols, rows = frameCount, 1
+  end
+
+  -- シートを組み立てて保存する
+  local outside = buildOutsideList(selection, rect)
+  local sheet = Image(rect.width * cols, rect.height * rows, ColorMode.RGB)
+  for _, c in ipairs(cells) do
+    local cell = renderCell(c[3], c[4], rect, sprite, outside)
+    sheet:drawImage(cell, Point(c[1] * rect.width, c[2] * rect.height))
+  end
+
+  sheet:saveAs(output)
+  app.alert {
+    title = "Select to Sheet",
+    text = { "保存しました", output, string.format("%d x %d（%d 列 × %d 行）", sheet.width, sheet.height, cols, rows) },
+  }
+end
+
+main()
