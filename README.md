@@ -55,18 +55,20 @@ If you use it often, assign a shortcut key in `Edit > Keyboard Shortcuts`.
 
 | `Sheet` | Layout |
 |---|---|
-| `frame & layer` | A grid of all frames × the selected layers |
+| `frame & layer` | A grid of the selected frames × the selected layers |
 | `layer` | Uses only the current frame and places the selected layers in a single row |
-| `frame` | Merges the selected layers into one image and places all frames in a single row |
+| `frame` | Merges the selected layers into one image and places the selected frames in a single row |
 
 With `frame & layer`, the layout depends on `Horizontal`.
 
 | `Horizontal` | Columns (horizontal) | Rows (vertical) |
 |---|---|---|
-| `Layers` | Layers (bottom layer on the left) | Frames (frame 1 at the top) |
-| `Frames` | Frames (frame 1 on the left) | Layers (bottom layer at the top) |
+| `Layers` | Layers (bottom layer on the left) | Frames (lowest frame number at the top) |
+| `Frames` | Frames (lowest frame number on the left) | Layers (bottom layer at the top) |
 
-With `layer` and `frame`, the cells start from the bottom layer or frame 1 on the left.
+With `layer` and `frame`, the cells start from the bottom layer or the lowest frame number on the left.
+
+`frame & layer` and `frame` use only the frames selected in the timeline. If no frames are selected, only the current frame is used.
 
 ### Hidden layers
 

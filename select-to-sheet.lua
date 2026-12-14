@@ -82,6 +82,19 @@ local function getSelectedLayers()
   return selected
 end
 
+-- タイムラインで選ばれているフレーム番号を、小さい順に返す（範囲選択がなければ今のフレーム）
+local function getSelectedFrames()
+  local selected = {}
+  for _, frame in ipairs(app.range.frames) do
+    table.insert(selected, frame.frameNumber)
+  end
+  if #selected == 0 then
+    table.insert(selected, app.frame and app.frame.frameNumber or 1)
+  end
+  table.sort(selected)
+  return selected
+end
+
 -- 対象のレイヤーを、下のレイヤーから順に返す
 -- 戻り値の各要素は { layer = レイヤー, blank = 透明なコマにするか, force = 非表示でも描くか }
 -- hidden（非表示レイヤーの扱い）ごとの動き:
@@ -253,6 +266,7 @@ local function main()
   end
 
   local selected = getSelectedLayers()
+  local selectedFrames = getSelectedFrames()
   if #selected == 0 then
     app.alert("レイヤーが選ばれていません")
     return
@@ -338,15 +352,16 @@ local function main()
   -- コマの並びを決める。cells[i] = { col, row, targets, frame }
   local cells = {}
   local cols, rows
-  local frameCount = #sprite.frames
+  local frameCount = #selectedFrames
 
   if data.sheet == "frame & layer" then
-    for fi = 1, frameCount do
+    -- i: シート上の位置、fi: 実際のフレーム番号
+    for i, fi in ipairs(selectedFrames) do
       for li, t in ipairs(targets) do
         if data.horizontal == "Layers" then
-          table.insert(cells, { li - 1, fi - 1, { t }, fi })
+          table.insert(cells, { li - 1, i - 1, { t }, fi })
         else
-          table.insert(cells, { fi - 1, li - 1, { t }, fi })
+          table.insert(cells, { i - 1, li - 1, { t }, fi })
         end
       end
     end
@@ -362,8 +377,8 @@ local function main()
     end
     cols, rows = #targets, 1
   else -- frame
-    for fi = 1, frameCount do
-      table.insert(cells, { fi - 1, 0, targets, fi })
+    for i, fi in ipairs(selectedFrames) do
+      table.insert(cells, { i - 1, 0, targets, fi })
     end
     cols, rows = frameCount, 1
   end
